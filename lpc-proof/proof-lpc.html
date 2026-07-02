@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PREUVE — Perso pixel-art modulaire ANIMÉ + items visibles (Canvas-2D)</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0e121a; color: #cbd5e1; font: 14px/1.5 system-ui, sans-serif; }
+  header { padding: 18px 24px; border-bottom: 1px solid #1e2635; }
+  h1 { font-size: 18px; margin: 0 0 4px; color: #e8eef7; }
+  header p { margin: 0; color: #7d8aa0; }
+  main { display: flex; gap: 28px; padding: 24px; flex-wrap: wrap; }
+  .stage { background: #141a24; border: 1px solid #1e2635; border-radius: 10px; padding: 18px; }
+  canvas { image-rendering: pixelated; background:
+    repeating-conic-gradient(#161c27 0% 25%, #121822 0% 50%) 0 0 / 24px 24px; border-radius: 6px; }
+  .panel { min-width: 240px; }
+  .panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #7d8aa0; margin: 18px 0 8px; }
+  label.row { display: flex; align-items: center; gap: 8px; padding: 5px 0; cursor: pointer; }
+  label.row input { accent-color: #d9a441; }
+  .dirs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .dirs button, .anim button { background: #1c2534; color: #cbd5e1; border: 1px solid #2b3648;
+    border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  .dirs button.on, .anim button.on { background: #d9a441; color: #17202c; border-color: #d9a441; font-weight: 600; }
+  .anim { display: flex; gap: 6px; margin-top: 6px; }
+  .note { max-width: 640px; padding: 0 24px 32px; color: #8a97ad; }
+  .note code { background: #1c2534; padding: 1px 5px; border-radius: 4px; color: #d9a441; }
+  .swatch { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:2px; }
+  a { color: #d9a441; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Perso pixel-art MODULAIRE + ANIMÉ, équipement VISIBLE — en Canvas-2D pur</h1>
+  <p>Chaque pièce est un PNG séparé partageant la même grille 64px. Le rendu = simples <code>drawImage</code> empilés (z-order),
+     exactement la techno déjà dans <code>IsoMap.vue</code>. Zéro nouveau moteur, zéro WebGL. Assets = LPC/ULPC (démo).</p>
+</header>
+<main>
+  <div class="stage">
+    <canvas id="cv" width="256" height="256"></canvas>
+  </div>
+  <div class="panel">
+    <h2>Calques (empilables à la volée)</h2>
+    <div id="layers"></div>
+    <h2>Direction</h2>
+    <div class="dirs" id="dirs"></div>
+    <h2>Animation</h2>
+    <div class="anim" id="anims"></div>
+    <h2>Vitesse</h2>
+    <input id="fps" type="range" min="1" max="16" value="9" style="width:200px" />
+    <span id="fpsv">9 fps</span>
+  </div>
+  <div class="panel">
+    <h2>Ce que ça prouve</h2>
+    <p>Coche/décoche les items : le perso se rhabille en direct, chaque pièce reste alignée
+       sur toutes les frames et toutes les directions. C'est le « voir ses items sur le perso »
+       façon WoW — corps commun + couches d'équipement.</p>
+    <h2>Raretés = re-teinte gratuite</h2>
+    <p>Les mêmes PNG existent en iron/steel/gold/bronze… → un item = 1 dessin, N raretés par
+       simple remap de palette. (démo = acier)</p>
+  </div>
+</main>
+<p class="note">
+  Preuve générée pour la mission « items sur le perso ». Voir aussi les captures statiques
+  <a href="walk_strip.png">walk_strip.png</a>, <a href="compare.png">compare.png</a>,
+  <a href="dirs.png">dirs.png</a>. Détails + recommandation : <code>HANDOFF-PERSO-ANIME-ITEMS.md</code>.
+</p>
+<script>
+const F = 64, COLS = 13;
+// z-order croissant. En prod = champ zPos des sheet_definitions JSON de LPC.
+const LAYERS = [
+  { key:'body',   file:'layers/body.png',          label:'Corps (race×sexe)', z:10,  on:true },
+  { key:'legs',   file:'layers/legs_plate.png',     label:'Jambes — plate',    z:20,  on:true },
+  { key:'torso',  file:'layers/torso_plate.png',    label:'Torse — plate',     z:60,  on:true },
+  { key:'head',   file:'layers/head.png',           label:'Tête',              z:100, on:true },
+  { key:'beard',  file:'layers/beard.png',          label:'Barbe',             z:105, on:true },
+  { key:'hair',   file:'layers/hair_bob.png',       label:'Cheveux',           z:120, on:false },
+  { key:'helmet', file:'layers/helmet_viking.png',  label:'Casque — viking',   z:130, on:true },
+];
+// lignes de base LPC : chaque anim = 4 dirs (N,W,S,E)
+const ANIMS = {
+  walk:      { row:8,  frames:9, label:'Marche' },
+  spellcast: { row:0,  frames:7, label:'Sort' },
+  thrust:    { row:4,  frames:8, label:'Estoc' },
+  slash:     { row:12, frames:6, label:'Taille' },
+};
+const DIRS = [ {k:'S',off:2,label:'Sud'}, {k:'W',off:1,label:'Ouest'}, {k:'N',off:0,label:'Nord'}, {k:'E',off:3,label:'Est'} ];
+
+let curAnim = 'walk', curDir = 2 /*S offset*/, fps = 9;
+const imgs = {};
+LAYERS.forEach(l => { const im = new Image(); im.src = l.file; imgs[l.key] = im; });
+
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+const SCALE = cv.width / F;
+
+// UI
+const layersDiv = document.getElementById('layers');
+LAYERS.forEach(l => {
+  const lab = document.createElement('label'); lab.className = 'row';
+  const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = l.on;
+  cb.onchange = () => l.on = cb.checked;
+  lab.append(cb, document.createTextNode(l.label)); layersDiv.append(lab);
+});
+const dirsDiv = document.getElementById('dirs');
+DIRS.forEach(d => {
+  const b = document.createElement('button'); b.textContent = d.label;
+  b.className = d.off === curDir ? 'on' : '';
+  b.onclick = () => { curDir = d.off; [...dirsDiv.children].forEach(x=>x.className=''); b.className='on'; };
+  dirsDiv.append(b);
+});
+const animsDiv = document.getElementById('anims');
+Object.entries(ANIMS).forEach(([k,a]) => {
+  const b = document.createElement('button'); b.textContent = a.label;
+  b.className = k === curAnim ? 'on' : '';
+  b.onclick = () => { curAnim = k; [...animsDiv.children].forEach(x=>x.className=''); b.className='on'; };
+  animsDiv.append(b);
+});
+const fpsEl = document.getElementById('fps'), fpsv = document.getElementById('fpsv');
+fpsEl.oninput = () => { fps = +fpsEl.value; fpsv.textContent = fps + ' fps'; };
+
+let t0 = performance.now();
+function loop(t) {
+  const a = ANIMS[curAnim];
+  const frame = Math.floor((t - t0) / (1000 / fps)) % a.frames;
+  const row = a.row + curDir;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  for (const l of LAYERS) {
+    if (!l.on) continue;
+    const img = imgs[l.key];
+    if (!img.complete || !img.naturalWidth) continue;
+    if ((row + 1) * F > img.naturalHeight) continue;      // feuille plus courte : ligne absente
+    ctx.drawImage(img, frame * F, row * F, F, F, 0, 0, F * SCALE, F * SCALE);
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

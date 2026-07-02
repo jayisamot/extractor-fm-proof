@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PREUVE — Perso 3D live (items + sorts) dans un monde ISO 2D pixel</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; background:#0e121a; color:#cbd5e1; font:14px/1.5 system-ui,sans-serif; }
+  header { padding:16px 22px; border-bottom:1px solid #1e2635; }
+  h1 { font-size:17px; margin:0 0 4px; color:#e8eef7; }
+  header p { margin:0; color:#7d8aa0; }
+  main { display:flex; gap:24px; padding:22px; flex-wrap:wrap; align-items:flex-start; }
+  #wrap { background:
+    repeating-conic-gradient(#161c27 0% 25%, #121822 0% 50%) 0 0 / 28px 28px;
+    border:1px solid #1e2635; border-radius:10px; padding:10px; }
+  canvas { image-rendering:pixelated; display:block; border-radius:6px; width:640px; height:640px; }
+  .panel { min-width:230px; max-width:320px; }
+  .panel h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:#7d8aa0; margin:16px 0 8px; }
+  button { background:#1c2534; color:#cbd5e1; border:1px solid #2b3648; border-radius:6px;
+    padding:7px 12px; cursor:pointer; margin:0 6px 6px 0; }
+  button.on { background:#d9a441; color:#17202c; border-color:#d9a441; font-weight:600; }
+  .hint { color:#8a97ad; font-size:13px; }
+  code { background:#1c2534; padding:1px 5px; border-radius:4px; color:#d9a441; }
+  #err { color:#ff7a7a; white-space:pre-wrap; font-family:monospace; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Perso 3D LIVE (items par pièce + sorts) — dans un monde ISO 2D</h1>
+  <p>Le perso est un vrai modèle 3D, rendu en basse résolution → look pixel. Il tourne librement (zéro drift),
+     porte des items attachés aux os, lance un sort à particules. Le décor resterait ton pixel-art 2D.</p>
+</header>
+<main>
+  <div id="wrap"><canvas id="cv"></canvas></div>
+  <div class="panel">
+    <h2>Équipement (attaché aux os → suit l'anim)</h2>
+    <button id="btnHelm" class="on">Casque</button>
+    <button id="btnSword" class="on">Épée</button>
+    <button id="btnShoulders">Épaulières</button>
+    <h2>Sorts</h2>
+    <button id="btnCast">🔥 Lancer un sort</button>
+    <h2>Déplacement (montre l'absence de drift)</h2>
+    <button id="btnAuto" class="on">Marche auto (losange iso)</button>
+    <p class="hint">…ou flèches / ZQSD pour bouger toi-même. Le perso pivote vers sa direction réelle,
+       dans TOUTES les directions — pas de saut 4-dir.</p>
+    <h2>Rendu</h2>
+    <button id="btnPix" class="on">Pixel (basse déf)</button>
+    <button id="btnAnim">Anim : Idle / Marche</button>
+    <p class="hint" id="animlbl">Anim : Marche</p>
+    <div id="err"></div>
+  </div>
+</main>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const errEl = document.getElementById('err');
+const showErr = (m) => { errEl.textContent = String(m); console.error(m); };
+window.addEventListener('error', e => showErr(e.message));
+
+const cv = document.getElementById('cv');
+const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: false, alpha: true });
+renderer.setPixelRatio(1);
+
+// résolution INTERNE basse (=> look pixel), affichée en 640px via CSS (image-rendering:pixelated)
+let pixel = true;
+const LOW = 200, HIGH = 640;
+function applyRes() { const s = pixel ? LOW : HIGH; renderer.setSize(s, s, false); }
+applyRes();
+
+const scene = new THREE.Scene();
+
+// caméra ISO orthographique (2:1 environ)
+const FRUST = 4.2;
+const cam = new THREE.OrthographicCamera(-FRUST, FRUST, FRUST, -FRUST, 0.1, 100);
+cam.position.set(8, 8.5, 8);          // ~ angle iso
+cam.lookAt(0, 1.1, 0);
+
+// lumières plates (rendu "toon"-ish)
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2.2));
+const dir = new THREE.DirectionalLight(0xffffff, 1.4); dir.position.set(5, 10, 6); scene.add(dir);
+
+// sol : damier iso simple (placeholder — en vrai ce serait ton pixel-art 2D)
+{
+  const g = new THREE.Group();
+  const N = 10, T = 1;
+  for (let i = -N; i < N; i++) for (let j = -N; j < N; j++) {
+    const c = (i + j) & 1 ? 0x2b6e4f : 0x357a58;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(T, 0.1, T), new THREE.MeshStandardMaterial({ color: c }));
+    m.position.set(i * T + 0.5, -0.05, j * T + 0.5); g.add(m);
+  }
+  scene.add(g);
+}
+
+// ---- perso ----
+let mixer, actions = {}, model, headBone, handBone, shoulderBone, current = 'Walk';
+const clock = new THREE.Clock();
+
+new GLTFLoader().load('soldier.glb', (gltf) => {
+  model = gltf.scene;
+  model.scale.set(1.4, 1.4, 1.4);
+  scene.add(model);
+  // os d'attache (Mixamo)
+  model.traverse(o => {
+    if (!o.isBone) return;
+    if (/Head/i.test(o.name)) headBone = o;
+    if (/RightHand/i.test(o.name)) handBone = o;
+    if (/RightShoulder|RightArm/i.test(o.name) && !shoulderBone) shoulderBone = o;
+  });
+  mixer = new THREE.AnimationMixer(model);
+  for (const clip of gltf.animations) actions[clip.name] = mixer.clipAction(clip);
+  (actions['Walk'] || actions['Run'] || actions[Object.keys(actions)[0]])?.play();
+  current = actions['Walk'] ? 'Walk' : Object.keys(actions)[0];
+  buildEquipment();
+}, undefined, (e) => showErr('Chargement modèle: ' + e));
+
+// ---- équipement : ajouté à la SCÈNE, positionné en UNITÉS-MONDE d'après l'os chaque frame.
+// (robuste à l'échelle inconnue du squelette Mixamo ; démontre « l'item suit l'os/l'anim ».)
+const equip = {};        // { helmet:{obj,bone,off}, ... }
+function metal(color) { return new THREE.MeshStandardMaterial({ color, metalness: .7, roughness: .35 }); }
+function buildEquipment() {
+  if (headBone) {                         // casque : dôme + cimier (~0.18 u)
+    const g = new THREE.Group();
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.16, 14, 10, 0, Math.PI*2, 0, Math.PI/1.7), metal(0x9aa6b2));
+    const crest = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.18, 0.11), metal(0xb04a34));
+    crest.position.y = 0.11; g.add(dome, crest);
+    scene.add(g); equip.helmet = { obj: g, bone: headBone, off: new THREE.Vector3(0, 0.12, 0) };
+  }
+  if (handBone) {                         // épée (~0.6 u de lame)
+    const g = new THREE.Group();
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.55, 0.02), metal(0xd8dee6));
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.04), metal(0x8a6a2a));
+    blade.position.y = 0.3; guard.position.y = 0.05; g.add(blade, guard);
+    scene.add(g); equip.sword = { obj: g, bone: handBone, off: new THREE.Vector3(0, 0.05, 0) };
+  }
+  if (shoulderBone) {                     // épaulières
+    const s = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 8, 0, Math.PI*2, 0, Math.PI/2), metal(0x9aa6b2));
+    scene.add(s); equip.shoulders = { obj: s, bone: shoulderBone, off: new THREE.Vector3(0, 0.02, 0) }; s.visible = false;
+  }
+}
+// place chaque item sur son os (monde), en gardant l'orientation de l'os
+const _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _o = new THREE.Vector3();
+function updateEquipment() {
+  for (const k in equip) {
+    const e = equip[k]; if (!e || !e.obj.visible) continue;
+    e.bone.getWorldPosition(_p); e.bone.getWorldQuaternion(_q);
+    _o.copy(e.off).applyQuaternion(_q);          // offset local exprimé dans le repère de l'os
+    e.obj.position.copy(_p).add(_o);
+    e.obj.quaternion.copy(_q);
+  }
+}
+
+// ---- sorts (particules) ----
+const spells = [];
+function castSpell() {
+  if (!model) return;
+  const N = 60;
+  const geo = new THREE.BufferGeometry();
+  const pos = new Float32Array(N * 3), vel = [];
+  const origin = new THREE.Vector3(); model.getWorldPosition(origin); origin.y += 1.2;
+  const forward = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading));
+  for (let i = 0; i < N; i++) {
+    pos[i*3] = origin.x; pos[i*3+1] = origin.y; pos[i*3+2] = origin.z;
+    const spread = 0.5;
+    vel.push(new THREE.Vector3(
+      forward.x * 4 + (Math.random()-.5)*spread,
+      (Math.random())*2,
+      forward.z * 4 + (Math.random()-.5)*spread));
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({ color: 0xffa63d, size: 0.35, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  const pts = new THREE.Points(geo, mat); scene.add(pts);
+  spells.push({ pts, vel, life: 0, max: 1.1 });
+}
+
+// ---- déplacement (démo anti-drift) ----
+let heading = 0, auto = true, t = 0;
+const keys = {};
+addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+const pos = new THREE.Vector3(0, 0, 0);
+
+function movement(dt) {
+  if (!model) return;
+  let vx = 0, vz = 0;
+  if (auto) {                             // parcours en losange (axes iso) → drift visible en sprites, pas ici
+    t += dt * 0.5;
+    vx = Math.cos(t); vz = Math.sin(t * 1.3);   // trajectoire qui balaie toutes les directions
+  } else {
+    if (keys['arrowup'] || keys['z']) vz -= 1;
+    if (keys['arrowdown'] || keys['s']) vz += 1;
+    if (keys['arrowleft'] || keys['q']) vx -= 1;
+    if (keys['arrowright'] || keys['d']) vx += 1;
+  }
+  const len = Math.hypot(vx, vz);
+  if (len > 0.01) {
+    vx /= len; vz /= len;
+    pos.x = THREE.MathUtils.clamp(pos.x + vx * dt * 2.2, -6, 6);
+    pos.z = THREE.MathUtils.clamp(pos.z + vz * dt * 2.2, -6, 6);
+    heading = Math.atan2(vx, vz);         // FACE la direction réelle, en continu
+  }
+  model.position.set(pos.x, 0, pos.z);
+  model.rotation.y = heading;
+  const want = (len > 0.01) ? 'Walk' : 'Idle';
+  if (actions[want] && current !== want) { crossfade(want); }
+  cam.position.set(pos.x + 8, 8.5, pos.z + 8); cam.lookAt(pos.x, 1.1, pos.z);  // caméra suit
+}
+function crossfade(name) {
+  if (!actions[name]) return;
+  actions[current]?.fadeOut(0.2); actions[name].reset().fadeIn(0.2).play(); current = name;
+}
+
+// ---- boucle ----
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (mixer) mixer.update(dt);
+  movement(dt);
+  updateEquipment();
+  for (let i = spells.length - 1; i >= 0; i--) {
+    const s = spells[i]; s.life += dt;
+    const p = s.pts.geometry.attributes.position;
+    for (let k = 0; k < s.vel.length; k++) {
+      p.array[k*3]   += s.vel[k].x * dt;
+      p.array[k*3+1] += s.vel[k].y * dt - 1.5 * dt * s.life;
+      p.array[k*3+2] += s.vel[k].z * dt;
+    }
+    p.needsUpdate = true;
+    s.pts.material.opacity = Math.max(0, 1 - s.life / s.max);
+    if (s.life >= s.max) { scene.remove(s.pts); s.pts.geometry.dispose(); s.pts.material.dispose(); spells.splice(i,1); }
+  }
+  renderer.render(scene, cam);
+  requestAnimationFrame(tick);
+}
+tick();
+
+// ---- UI ----
+const bind = (id, fn) => document.getElementById(id).onclick = (e) => fn(e.currentTarget);
+bind('btnHelm',  b => { b.classList.toggle('on'); if (equip.helmet) equip.helmet.obj.visible = b.classList.contains('on'); });
+bind('btnSword', b => { b.classList.toggle('on'); if (equip.sword)  equip.sword.obj.visible  = b.classList.contains('on'); });
+bind('btnShoulders', b => { b.classList.toggle('on'); if (equip.shoulders) equip.shoulders.obj.visible = b.classList.contains('on'); });
+bind('btnCast',  () => castSpell());
+bind('btnAuto',  b => { b.classList.toggle('on'); auto = b.classList.contains('on'); });
+bind('btnPix',   b => { b.classList.toggle('on'); pixel = b.classList.contains('on'); applyRes(); });
+bind('btnAnim',  b => { const n = current === 'Walk' ? 'Idle' : 'Walk'; auto = false; document.getElementById('btnAuto').classList.remove('on'); crossfade(n); document.getElementById('animlbl').textContent = 'Anim : ' + n; });
+</script>
+</body>
+</html>
